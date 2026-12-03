@@ -6,11 +6,27 @@ import { mapLimit } from "../../core/api/concurrency";
 import { dateTime, shortDate, shortSha } from "../common/format";
 import { useService } from "../context";
 import { PrInfo } from "../../core/stack/types";
+import { CommitView } from "./Files";
 
-function CommitLine({ c }: { c: GitCommitRef }) {
+/** Header of an inspected commit, with a way back to the list it was opened from. */
+function CommitDetail({ pr, c, onBack, backLabel }: { pr: PrInfo; c: GitCommitRef; onBack: () => void; backLabel: string }) {
+  return (
+    <div>
+      <div className="sp-filebar">
+        <button className="sp-btn" onClick={onBack}>&larr; {backLabel}</button>
+        <strong>{(c.comment ?? "").split("\n")[0]}</strong>
+        <span className="sha" style={{ fontFamily: "Consolas, monospace" }}>{shortSha(c.commitId)}</span>
+        <span className="sp-muted">{c.author?.name} {dateTime(c.author?.date)}</span>
+      </div>
+      <CommitView pr={pr} commitId={c.commitId!} />
+    </div>
+  );
+}
+
+function CommitLine({ c, onOpen }: { c: GitCommitRef; onOpen: (c: GitCommitRef) => void }) {
   const first = (c.comment ?? "").split("\n")[0];
   return (
-    <div style={{ padding: "8px 0" }}>
+    <div role="button" tabIndex={0} title="Inspect this commit" style={{ padding: "8px 0", cursor: "pointer" }} onClick={() => onOpen(c)} onKeyDown={(e) => e.key === "Enter" && onOpen(c)}>
       <div>{first}</div>
       <div className="sub" style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, marginTop: 3 }}>
         <span className="sha" style={{ fontFamily: "Consolas, monospace" }}>{shortSha(c.commitId)}</span>
@@ -31,6 +47,7 @@ export function UpdatesTab({ pr, iterations }: { pr: PrInfo; iterations: GitPull
   const paging = useIncremental(ordered.length, 15, pr.id);
   const [commitsByIteration, setCommits] = React.useState(new Map<number, GitCommitRef[]>());
   const [error, setError] = React.useState<unknown>();
+  const [opened, setOpened] = React.useState<GitCommitRef>();
   const requested = React.useRef(new Set<string>());
   const visibleIds = ordered.slice(0, paging.limit).map((it) => it.id).join(",");
   React.useEffect(() => {
@@ -51,6 +68,7 @@ export function UpdatesTab({ pr, iterations }: { pr: PrInfo; iterations: GitPull
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pr.id, visibleIds]);
   const first = iterations[0];
+  if (opened) return <CommitDetail pr={pr} c={opened} onBack={() => setOpened(undefined)} backLabel="Updates" />;
   return (
     <div className="sp-timeline">
       <ErrorBanner error={error} />
@@ -73,7 +91,7 @@ export function UpdatesTab({ pr, iterations }: { pr: PrInfo; iterations: GitPull
               </div>
               {!retarget && commits.length > 0 && (
                 <div style={{ padding: "0 16px 10px", borderTop: "1px solid var(--sp-border)" }}>
-                  {commits.map((c) => <CommitLine key={c.commitId} c={c} />)}
+                  {commits.map((c) => <CommitLine key={c.commitId} c={c} onOpen={setOpened} />)}
                 </div>
               )}
             </div>
@@ -110,11 +128,13 @@ export function CommitsTab({ pr }: { pr: PrInfo }) {
     };
   }, [pr.id, pr.headSha]);
   const paging = useIncremental(commits.length, 50, pr.id);
+  const [opened, setOpened] = React.useState<GitCommitRef>();
+  if (opened) return <CommitDetail pr={pr} c={opened} onBack={() => setOpened(undefined)} backLabel="Commits" />;
   return (
     <div>
       <ErrorBanner error={error} />
       {commits.slice(0, paging.limit).map((c) => (
-        <div className="sp-card sp-commit" key={c.commitId}>
+        <div className="sp-card sp-commit" key={c.commitId} role="button" tabIndex={0} title="Inspect this commit" style={{ cursor: "pointer" }} onClick={() => setOpened(c)} onKeyDown={(e) => e.key === "Enter" && setOpened(c)}>
           <div className="msg">{(c.comment ?? "").split("\n")[0]}</div>
           <div className="sub">
             <span className="sha">{shortSha(c.commitId)}</span>

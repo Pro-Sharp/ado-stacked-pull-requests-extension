@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- The file list in the viewer can be resized by dragging its right edge (arrow keys work too, double-click resets); the width is remembered
+- Diffs can be shown inline or side by side; the choice is remembered
+- Click a commit in the Updates or Commits tab to inspect what it changed, with the same file tree and diffs
+
 ## 0.4.0
 
 - Code in the file diffs is syntax-highlighted like in an IDE (TypeScript/JavaScript, C#, Java, Python, Go, JSON, CSS, XML/HTML, YAML, SQL, shell and more), in light and dark themes; unknown file types and very large files stay plain

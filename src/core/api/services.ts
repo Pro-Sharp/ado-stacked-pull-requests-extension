@@ -312,6 +312,14 @@ export class StackedPrService {
     return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  /** Files changed by one commit against its first parent (empty parent for a root commit). */
+  async getCommitChanges(repoId: string, commitId: string, onPage?: (files: LayerFile[]) => void): Promise<{ baseSha: string; files: LayerFile[] }> {
+    const commit = await withRetry(() => this.git.getCommit(commitId, repoId, this.ctx.projectName));
+    const baseSha = commit.parents?.[0];
+    if (!baseSha) throw new Error("This is a root commit; there is no parent to compare it with.");
+    return { baseSha, files: await this.diffCommits(repoId, baseSha, commitId, onPage) };
+  }
+
   /** Text of a file at a commit; missing files resolve to an empty string. Blobs are immutable so this is cached forever. */
   getFileText(repoId: string, path: string, sha: string): Promise<string> {
     return this.fileCache.get(`${repoId}:${sha}:${path}`, async () => {

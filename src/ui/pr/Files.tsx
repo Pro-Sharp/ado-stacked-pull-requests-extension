@@ -145,17 +145,123 @@ export function FilesView({ pr, parent, iterations, threads, mode, onModeChange,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pr.id, headSha, mode, parent?.id]);
 
+  return (
+    <FileBrowser
+      pr={pr}
+      fileSet={fileSet}
+      threads={threads}
+      iterationId={latest?.id}
+      onChanged={onChanged}
+      contained={contained}
+      resetKey={`${mode}|${parent?.id}|${pr.id}`}
+      toolbar={
+        <>
+          {parent ? (
+            <span className="sp-segment" role="group" aria-label="Diff mode">
+              <button className={mode === "layer" ? "active" : ""} onClick={() => onModeChange("layer")} title={`Only the changes introduced on top of !${parent.id}`}>
+                This PR only
+              </button>
+              <button className={mode === "all" ? "active" : ""} onClick={() => onModeChange("all")} title="Everything against the target branch, like the native view">
+                All changes
+              </button>
+            </span>
+          ) : (
+            <span className="sp-segment">
+              <button className="active">All changes</button>
+            </span>
+          )}
+        </>
+      }
+      info={
+        mode === "layer" && parent ? (
+          <span className="sp-muted" style={{ fontSize: 12 }}>
+            Showing changes since !{parent.id} ({fileSet.data?.baseSha.slice(0, 8)}..{headSha.slice(0, 8)})
+          </span>
+        ) : undefined
+      }
+      nativeFilesUrl={nativeFilesUrl}
+      showInheritedComments={mode === "layer"}
+    />
+  );
+}
+
+/** Read-only diff of a single commit against its first parent. */
+export function CommitView({ pr, commitId, contained }: { pr: PrInfo; commitId: string; contained?: boolean }) {
+  const service = useService();
+  const [state, setState] = React.useState<{ data?: FileSet; loading: boolean; error?: unknown }>({ loading: true });
+  React.useEffect(() => {
+    let alive = true;
+    setState({ loading: true });
+    const show = (files: FileEntry[], baseSha: string, loading: boolean) =>
+      alive && setState({ data: { files: [...files].sort((a, b) => a.path.localeCompare(b.path)), baseSha, headSha: commitId, nativeBaseSha: baseSha }, loading });
+    service
+      .getCommitChanges(pr.repositoryId, commitId, undefined)
+      .then(
+        (r) => show(r.files, r.baseSha, false),
+        (error) => alive && setState({ loading: false, error })
+      );
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pr.repositoryId, commitId]);
+  return <FileBrowser pr={pr} fileSet={state} threads={[]} onChanged={() => undefined} contained={contained} resetKey={commitId} />;
+}
+
+const TREE_WIDTH_KEY = "sp.treeWidth";
+const TREE_MIN = 160;
+const TREE_DEFAULT = 300;
+
+function loadTreeWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(TREE_WIDTH_KEY));
+    return v >= TREE_MIN ? v : TREE_DEFAULT;
+  } catch {
+    return TREE_DEFAULT;
+  }
+}
+
+/** Tree + diffs for a set of changed files. Read-only (no commenting) when `iterationId` is undefined. */
+function FileBrowser({ pr, fileSet, threads, iterationId, onChanged, contained, resetKey, toolbar, info, nativeFilesUrl, showInheritedComments }: {
+  pr: PrInfo;
+  fileSet: { data?: FileSet; loading: boolean; error?: unknown };
+  threads: GitPullRequestCommentThread[];
+  iterationId?: number;
+  onChanged: () => void;
+  contained?: boolean;
+  resetKey: string;
+  toolbar?: React.ReactNode;
+  info?: React.ReactNode;
+  nativeFilesUrl?: string;
+  showInheritedComments?: boolean;
+}) {
   const [selected, setSelected] = React.useState<string>();
   const [collapsed, setCollapsed] = React.useState(new Set<string>());
   const [filter, setFilter] = React.useState("");
   const [showInherited, setShowInherited] = React.useState(false);
+  const [treeWidth, setTreeWidth] = React.useState(loadTreeWidth);
+  const [split, setSplitState] = React.useState(() => {
+    try {
+      return localStorage.getItem("sp.diffLayout") === "split";
+    } catch {
+      return false;
+    }
+  });
+  const setSplit = (v: boolean) => {
+    setSplitState(v);
+    try {
+      localStorage.setItem("sp.diffLayout", v ? "split" : "inline");
+    } catch {
+      /* ignore */
+    }
+  };
 
   const files = React.useMemo(() => treeOrder((fileSet.data?.files ?? []).filter((f) => matchesFileFilter(f.path, filter))), [fileSet.data, filter]);
   const buckets = React.useMemo(() => bucketThreads(threads, new Set((fileSet.data?.files ?? []).map((f) => f.path))), [threads, fileSet.data]);
   const tree = React.useMemo(() => flattenTree(buildTree(files), collapsed), [files, collapsed]);
   const shown = selected ? files.filter((f) => f.path === selected) : files;
   // Infinite scroll over the diffs: only the first files are mounted (and fetch their content); more follow on scroll.
-  const paging = useIncremental(shown.length, 8, `${selected}|${filter}|${mode}|${parent?.id}|${pr.id}`);
+  const paging = useIncremental(shown.length, 8, `${selected}|${filter}|${resetKey}`);
 
   const treeRef = React.useRef<HTMLDivElement>(null);
   const viewerRef = React.useRef<HTMLDivElement>(null);
@@ -171,41 +277,72 @@ export function FilesView({ pr, parent, iterations, threads, mode, onModeChange,
     else if (n.bottom > t.bottom) tree.scrollTop += n.bottom - t.bottom + 24;
   }, [inView]);
 
+  const clampWidth = (w: number, container: number) => Math.round(Math.min(Math.max(w, TREE_MIN), Math.max(TREE_MIN, container - 240)));
+  const saveWidth = (w: number) => {
+    try {
+      localStorage.setItem(TREE_WIDTH_KEY, String(w));
+    } catch {
+      /* ignore */
+    }
+  };
+  const onResizeDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const handle = e.currentTarget;
+    const container = handle.parentElement!.getBoundingClientRect();
+    handle.setPointerCapture(e.pointerId);
+    let latest = treeWidth;
+    const move = (ev: PointerEvent) => {
+      latest = clampWidth(ev.clientX - container.left, container.width);
+      setTreeWidth(latest);
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      saveWidth(latest);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+    e.preventDefault();
+  };
+  const onResizeKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 50 : 15;
+    const container = e.currentTarget.parentElement!.getBoundingClientRect().width;
+    const next = e.key === "ArrowLeft" ? treeWidth - step : e.key === "ArrowRight" ? treeWidth + step : undefined;
+    if (next === undefined) return;
+    e.preventDefault();
+    const w = clampWidth(next, container);
+    setTreeWidth(w);
+    saveWidth(w);
+  };
+
   return (
     <div>
       <div className="sp-filebar">
-        {parent ? (
-          <span className="sp-segment" role="group" aria-label="Diff mode">
-            <button className={mode === "layer" ? "active" : ""} onClick={() => onModeChange("layer")} title={`Only the changes introduced on top of !${parent.id}`}>
-              This PR only
-            </button>
-            <button className={mode === "all" ? "active" : ""} onClick={() => onModeChange("all")} title="Everything against the target branch, like the native view">
-              All changes
-            </button>
-          </span>
-        ) : (
-          <span className="sp-segment">
-            <button className="active">All changes</button>
-          </span>
-        )}
+        {toolbar}
         <input className="sp-input" placeholder="Filter files (!test excludes)" title="Space-separated terms; prefix a term with ! to hide matching files, e.g. src !test" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <span className="sp-segment" role="group" aria-label="Diff layout">
+          <button className={!split ? "active" : ""} onClick={() => setSplit(false)} title="Show old and new lines in one column">Inline</button>
+          <button className={split ? "active" : ""} onClick={() => setSplit(true)} title="Show old and new side by side">Side by side</button>
+        </span>
         <span className="count">{files.length} changed files</span>
-        {mode === "layer" && parent && (
-          <span className="sp-muted" style={{ fontSize: 12 }}>
-            Showing changes since !{parent.id} ({fileSet.data?.baseSha.slice(0, 8)}..{headSha.slice(0, 8)})
-          </span>
-        )}
+        {info}
         <span style={{ flex: 1 }} />
-        <a href={nativeFilesUrl} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
-          Open in Azure DevOps
-        </a>
+        {nativeFilesUrl && (
+          <a href={nativeFilesUrl} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+            Open in Azure DevOps
+          </a>
+        )}
       </div>
 
       <ErrorBanner error={fileSet.error} />
       {fileSet.loading && <Spinner text={fileSet.data?.files.length ? `Loaded ${fileSet.data.files.length} changed files, loading more...` : "Loading..."} />}
 
       {fileSet.data && (
-        <div className={`sp-files ${contained ? "contained" : ""}`} style={contained ? { height: containedHeight() } : undefined}>
+        <div
+          className={`sp-files ${contained ? "contained" : ""}`}
+          style={{ ...(contained ? { height: containedHeight() } : {}), ["--sp-tree-w" as string]: `${treeWidth}px` }}
+        >
           <div className="tree" role="tree" ref={treeRef}>
             <div className={`node ${!selected ? "sel" : ""}`} onClick={() => setSelected(undefined)}>
               <strong>{pr.repositoryName}</strong>
@@ -235,8 +372,20 @@ export function FilesView({ pr, parent, iterations, threads, mode, onModeChange,
             })}
           </div>
 
+          <div
+            className="resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize file list"
+            tabIndex={0}
+            title="Drag to resize the file list"
+            onPointerDown={onResizeDown}
+            onKeyDown={onResizeKey}
+            onDoubleClick={() => { setTreeWidth(TREE_DEFAULT); saveWidth(TREE_DEFAULT); }}
+          />
+
           <div className="viewer" ref={viewerRef}>
-            {mode === "layer" && buckets.inherited.length > 0 && (
+            {showInheritedComments && buckets.inherited.length > 0 && (
               <div className="sp-card sp-inherited">
                 <div className="head" onClick={() => setShowInherited((s) => !s)}>
                   {showInherited ? "▾" : "▸"} Comments on inherited changes ({buckets.inherited.length})
@@ -252,7 +401,8 @@ export function FilesView({ pr, parent, iterations, threads, mode, onModeChange,
                 pr={pr}
                 file={f}
                 set={fileSet.data!}
-                iterationId={latest.id}
+                iterationId={iterationId}
+                split={split}
                 threads={buckets.byFile.get(f.path) ?? []}
                 onChanged={onChanged}
               />
@@ -271,11 +421,51 @@ function CodeCell({ row, oldHtml, newHtml }: { row: DiffRow; oldHtml?: string[];
   return html === undefined ? <td className="code">{row.text}</td> : <td className="code" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function DiffFile({ pr, file, set, iterationId, threads, onChanged }: {
+interface SplitPair {
+  left?: DiffRow;
+  right?: DiffRow;
+  gap?: DiffRow;
+}
+
+/** Lines up removed and added lines side by side: a run of deletes is paired with the adds that follow it. */
+function pairRows(rows: DiffRow[]): SplitPair[] {
+  const out: SplitPair[] = [];
+  for (let i = 0; i < rows.length; ) {
+    const r = rows[i];
+    if (r.type === "gap") {
+      out.push({ gap: r });
+      i++;
+    } else if (r.type === "delete") {
+      const dels: DiffRow[] = [];
+      while (i < rows.length && rows[i].type === "delete") dels.push(rows[i++]);
+      const adds: DiffRow[] = [];
+      while (i < rows.length && rows[i].type === "add") adds.push(rows[i++]);
+      for (let k = 0; k < Math.max(dels.length, adds.length); k++) out.push({ left: dels[k], right: adds[k] });
+    } else if (r.type === "add") {
+      out.push({ right: r });
+      i++;
+    } else {
+      out.push({ left: r, right: r });
+      i++;
+    }
+  }
+  return out;
+}
+
+function SideCell({ row, side, oldHtml, newHtml }: { row?: DiffRow; side: "old" | "new"; oldHtml?: string[]; newHtml?: string[] }) {
+  if (!row) return <td className="code empty" />;
+  const cls = row.type === "context" ? "code" : `code ${row.type}`;
+  const html = side === "old" ? oldHtml?.[(row.oldLine ?? 0) - 1] : newHtml?.[(row.newLine ?? 0) - 1];
+  return html === undefined ? <td className={cls}>{row.text}</td> : <td className={cls} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+function DiffFile({ pr, file, set, iterationId, threads, onChanged, split }: {
+  split?: boolean;
   pr: PrInfo;
   file: FileEntry;
   set: FileSet;
-  iterationId: number;
+  /** Undefined = read-only (e.g. a single commit): no comment buttons. */
+  iterationId?: number;
   threads: GitPullRequestCommentThread[];
   onChanged: () => void;
 }) {
@@ -339,6 +529,7 @@ function DiffFile({ pr, file, set, iterationId, threads, onChanged }: {
   const placed = React.useMemo(() => placeThreads(threads, visible), [threads, visible]);
 
   const submit = async (row: DiffRow, text: string) => {
+    if (iterationId === undefined) return;
     const latestIterations = await service.getIterations(pr.repositoryId, pr.id);
     const latest = latestIterations[latestIterations.length - 1];
     if (latest.sourceRefCommit?.commitId !== set.headSha) {
@@ -380,7 +571,53 @@ function DiffFile({ pr, file, set, iterationId, threads, onChanged }: {
           <ErrorBanner error={content.error} />
           {content.loading && <Spinner />}
           {placed.fileLevel.map((t) => <div key={t.id} style={{ padding: "6px 12px" }}><ThreadView pr={pr} thread={t} onChanged={onChanged} /></div>)}
-          {result && (
+          {result && split && (
+            <table className="sp-diff split">
+              <colgroup><col style={{ width: 46 }} /><col /><col style={{ width: 46 }} /><col /></colgroup>
+              <tbody>
+                {pairRows(visible).map((p, i) => {
+                  if (p.gap) {
+                    return (
+                      <tr className="gap" key={`g${i}`} onClick={() => setExpanded((s) => new Set(s).add(p.gap!.gapStartNew!))}>
+                        <td colSpan={4}>Show {p.gap.hidden} hidden lines</td>
+                      </tr>
+                    );
+                  }
+                  const line = p.right?.newLine;
+                  const inline = line !== undefined && p.right?.type !== "delete" ? placed.inline.get(line) : undefined;
+                  const target = p.right ?? p.left!;
+                  return (
+                    <React.Fragment key={i}>
+                      <tr>
+                        <td className={`num ${p.left && p.left.type !== "context" ? p.left.type : ""}`}>{p.left?.oldLine}</td>
+                        <SideCell row={p.left} side="old" oldHtml={result.oldHtml} newHtml={result.newHtml} />
+                        <td className={`num ${p.right && p.right.type !== "context" ? p.right.type : ""}`}>
+                          {p.right?.newLine}
+                          {iterationId !== undefined && <button className="plus-btn" title="Add a comment" onClick={() => setComposeAt(target)}>+</button>}
+                        </td>
+                        <SideCell row={p.right} side="new" oldHtml={result.oldHtml} newHtml={result.newHtml} />
+                      </tr>
+                      {inline && (
+                        <tr className="threads">
+                          <td colSpan={4}>
+                            {inline.map((t) => <ThreadView key={t.id} pr={pr} thread={t} onChanged={onChanged} />)}
+                          </td>
+                        </tr>
+                      )}
+                      {composeAt === target && (
+                        <tr className="threads">
+                          <td colSpan={4}>
+                            <Composer autoFocus submitLabel="Comment" onCancel={() => setComposeAt(undefined)} onSubmit={(t) => submit(target, t)} />
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          {result && !split && (
             <table className="sp-diff">
               <colgroup><col style={{ width: 46 }} /><col style={{ width: 46 }} /><col style={{ width: 16 }} /><col /></colgroup>
               <tbody>
@@ -400,7 +637,7 @@ function DiffFile({ pr, file, set, iterationId, threads, onChanged }: {
                         <td className="num">{row.oldLine}</td>
                         <td className="num">
                           {row.newLine}
-                          <button className="plus-btn" title="Add a comment" onClick={() => setComposeAt(row)}>+</button>
+                          {iterationId !== undefined && <button className="plus-btn" title="Add a comment" onClick={() => setComposeAt(row)}>+</button>}
                         </td>
                         <td className="sign">{row.type === "add" ? "+" : row.type === "delete" ? "-" : ""}</td>
                         <CodeCell row={row} oldHtml={result.oldHtml} newHtml={result.newHtml} />

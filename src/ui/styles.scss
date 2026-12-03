@@ -776,11 +776,23 @@ button {
 // ---- files / diff -----------------------------------------------------------------------
 .sp-files {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: var(--sp-tree-w, 300px) 5px minmax(0, 1fr);
   gap: 0;
   background: var(--sp-card);
   min-height: 400px;
   box-shadow: var(--sp-shadow);
+  // Drag handle between the file list and the diffs.
+  .resizer {
+    cursor: col-resize;
+    touch-action: none;
+    background: var(--sp-border);
+    &:hover,
+    &:focus-visible,
+    &:active {
+      background: var(--sp-primary);
+      outline: none;
+    }
+  }
   .tree {
     padding: 8px 0;
     overflow: auto;
@@ -1010,6 +1022,30 @@ button {
     background: var(--sp-del-bg);
     &.num {
       background: var(--sp-del-num);
+    }
+  }
+  // Side-by-side view: each side's code cell carries its own add/delete background.
+  &.split {
+    td.code.add {
+      background: var(--sp-add-bg);
+    }
+    td.code.delete {
+      background: var(--sp-del-bg);
+    }
+    td.code.empty {
+      background: var(--sp-hover);
+    }
+    td.num.add {
+      background: var(--sp-add-num);
+    }
+    td.num.delete {
+      background: var(--sp-del-num);
+    }
+    td.left {
+      border-right: 1px solid var(--sp-border);
+    }
+    tr.threads > td {
+      padding-left: 12px;
     }
   }
   tr.gap td {

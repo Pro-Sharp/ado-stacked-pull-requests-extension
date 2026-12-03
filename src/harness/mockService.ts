@@ -173,6 +173,7 @@ export function createMockService(): StackedPrService {
     getWorkItemRefs: () => delay([{ id: "1234" }] as never),
     getNativeChanges: (pr: { headSha: string }) => delay(filesBetween("base", pr.headSha) as never),
     getLayerRange: (child: { headSha: string }, parent: { headSha: string }) => delay({ baseSha: parent.headSha, headSha: child.headSha, files: filesBetween(parent.headSha, child.headSha) } as never),
+    getCommitChanges: (_r: string, commitId: string) => delay({ baseSha: "base", files: filesBetween("base", commitId) } as never),
     getFileText: (_r: string, path: string, sha: string) => delay((FILES[sha] ?? {})[path] ?? ""),
     vote: noop, createThread: noop, addComment: noop, editComment: noop, deleteComment: noop, setThreadStatus: noop, like: noop,
     updatePullRequest: noop, retarget: noop, setManualParent: noop, postGateStatus: noop, addLabel: noop, removeLabel: noop,
